@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a live OpenPI policy with optional tactile input and robot execution.
+"""Run a live policy backend with optional tactile input and robot execution.
 
 The default is read/predict-only.  Physical commands require both
 ``--execute-robot`` and ``--confirm-execution``.  Press ``q`` or Escape in an
@@ -32,7 +32,7 @@ from robot_runtime.executor import (  # noqa: E402
     build_joint_target,
     eef_pose_to_policy_state,
 )
-from robot_runtime.policy import OpenPIClient  # noqa: E402
+from robot_runtime.policy import create_policy  # noqa: E402
 from robot_runtime.tactile import force_grid_dual  # noqa: E402
 
 
@@ -59,9 +59,11 @@ class KeyboardStop:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run one-camera OpenPI inference with optional Piper execution."
+        description="Run one-camera policy inference with optional Piper execution."
     )
-    parser.add_argument("--max-steps", type=int, default=1, help="Policy chunks; default is one")
+    parser.add_argument(
+        "--max-steps", type=int, default=1, help="Policy chunks; default is one"
+    )
     parser.add_argument("--action-chunk-steps", type=int, default=1)
     parser.add_argument("--control-rate", type=float, default=30.0)
     parser.add_argument("--width", type=int, default=640)
@@ -70,10 +72,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--serial")
     parser.add_argument("--can", default="can0")
     parser.add_argument("--instruction", default="Example")
+    parser.add_argument(
+        "--policy-backend",
+        choices=("openpi", "smolvla"),
+        default="openpi",
+        help="Policy adapter; defaults to the existing OpenPI websocket path",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--server-timeout", type=float, default=5.0)
     parser.add_argument("--image-key", default="cam_left_wrist")
+    parser.add_argument(
+        "--model-path",
+        help="Local checkpoint path or Hugging Face repo ID for SmolVLA",
+    )
+    parser.add_argument("--model-revision", help="Optional checkpoint revision")
+    parser.add_argument(
+        "--device",
+        help="SmolVLA torch device; defaults to CUDA when available, otherwise CPU",
+    )
     parser.add_argument("--tactile", action="store_true")
     parser.add_argument("--left-tactile-sensor-id", default="OG001219")
     parser.add_argument("--right-tactile-sensor-id", default="OG001218")
@@ -156,6 +173,24 @@ def _policy_state(args, state) -> np.ndarray:
     return state.qpos if args.action_mode.startswith("joint") else state.eef_pose
 
 
+def _validate_policy_compatibility(args, policy) -> None:
+    expected_dim = 10 if args.action_mode.startswith("eef6d") else 7
+    if policy.spec.action_dim is not None and policy.spec.action_dim != expected_dim:
+        raise ValueError(
+            f"Action mode {args.action_mode} requires {expected_dim}D actions, "
+            f"but {args.policy_backend} declares {policy.spec.action_dim}D"
+        )
+    if policy.spec.state_dim is not None and policy.spec.state_dim != expected_dim:
+        raise ValueError(
+            f"Action mode {args.action_mode} supplies {expected_dim}D state, "
+            f"but {args.policy_backend} declares {policy.spec.state_dim}D"
+        )
+    if args.tactile and not policy.spec.supports_tactile:
+        raise ValueError(
+            f"Policy backend {args.policy_backend} does not support --tactile"
+        )
+
+
 def run(args: argparse.Namespace) -> None:
     if args.max_steps <= 0 or args.action_chunk_steps <= 0:
         raise ValueError("max-steps and action-chunk-steps must be positive")
@@ -171,12 +206,17 @@ def run(args: argparse.Namespace) -> None:
         )
 
     replay_mode = "joint" if args.action_mode.startswith("joint") else "eef"
-    policy = OpenPIClient(
-        args.host,
-        args.port,
+    policy = create_policy(
+        args.policy_backend,
+        host=args.host,
+        port=args.port,
         connect_timeout=args.server_timeout,
         image_key=args.image_key,
+        model_path=args.model_path,
+        model_revision=args.model_revision,
+        device=args.device,
     )
+    _validate_policy_compatibility(args, policy)
     tactile_sensor_map = {
         "left": args.left_tactile_sensor_id,
         "right": args.right_tactile_sensor_id,
@@ -207,7 +247,9 @@ def run(args: argparse.Namespace) -> None:
             print(f"Xense GPU inference: {tactile_sensors.infer_engines_using_gpu}")
             tactile_sensors.warmup(args.tactile_warmup_frames)
             if not args.skip_tactile_calibration:
-                input("Place both tactile sensors unloaded, then press ENTER to calibrate...")
+                input(
+                    "Place both tactile sensors unloaded, then press ENTER to calibrate..."
+                )
                 tactile_sensors.calibrate()
 
         executor = PiperActionExecutor(
@@ -222,11 +264,14 @@ def run(args: argparse.Namespace) -> None:
             feedback_timeout=args.feedback_timeout,
         )
         print(
-            f"policy image={args.image_key}; tactile={args.tactile}; "
+            f"policy backend={args.policy_backend}; image={args.image_key}; "
+            f"tactile={args.tactile}; "
             f"execution={'ENABLED' if args.execute_robot else 'dry-run'}"
         )
         if args.execute_robot:
-            print("Safety: keep the physical E-stop reachable and watch the arm continuously.")
+            print(
+                "Safety: keep the physical E-stop reachable and watch the arm continuously."
+            )
 
         try:
             with KeyboardStop() as keyboard:
@@ -249,7 +294,9 @@ def run(args: argparse.Namespace) -> None:
                         args.instruction,
                         tactile=tactile,
                     )
-                    expected_action_dim = 10 if args.action_mode.startswith("eef6d") else 7
+                    expected_action_dim = (
+                        10 if args.action_mode.startswith("eef6d") else 7
+                    )
                     if actions.shape[1] != expected_action_dim:
                         raise ValueError(
                             f"Action mode {args.action_mode} requires {expected_action_dim}D "
