@@ -1,0 +1,6 @@
+-r requirements.txt
+
+# LeRobot v2.1 source used by the converter. This installs the heavier
+# torch/datasets/video dependencies only when conversion is needed.
+datasets==3.6.0
+lerobot @ git+https://github.com/huggingface/lerobot.git@2b71789e15c35418b1ccecbceb81f4a598bfd883

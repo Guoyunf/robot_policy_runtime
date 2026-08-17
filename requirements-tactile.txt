@@ -1,0 +1,6 @@
+-r requirements.txt
+
+# Xense force-field inference.  These packages are only needed with --tactile.
+xensesdk[full]==2.0.1
+nvidia-cudnn-cu12==9.24.0.43
+onnxruntime-gpu==1.20.0

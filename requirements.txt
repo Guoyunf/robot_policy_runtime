@@ -1,0 +1,4 @@
+numpy==1.26.4
+h5py==3.16.0
+pyrealsense2==2.58.2.10647
+piper-sdk==0.6.1
