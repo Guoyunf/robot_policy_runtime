@@ -1,0 +1,12 @@
+-r requirements.txt
+
+# Keep SmolVLA on the same LeRobot revision already used by the dataset
+# converter. Install this optional, heavy stack only in the inference
+# environment.
+torch==2.6.0
+torchvision==0.21.0
+torchcodec==0.2.1
+transformers==4.52.4
+accelerate==1.7.0
+safetensors==0.5.3
+lerobot[smolvla] @ git+https://github.com/huggingface/lerobot.git@2b71789e15c35418b1ccecbceb81f4a598bfd883

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-test an OpenPI model endpoint without sending robot commands.
+"""Smoke-test a policy backend without sending robot commands.
 
 By default this uses a synthetic image and a valid zero-motion state, so it
 can test a server without touching hardware.  ``--live`` switches to read-only
@@ -22,12 +22,15 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from robot_runtime import ColorCamera, PiperStateReader  # noqa: E402
 from robot_runtime.executor import eef_pose_to_policy_state  # noqa: E402
-from robot_runtime.policy import OpenPIClient  # noqa: E402
+from robot_runtime.policy import create_policy  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Test an OpenPI model endpoint without executing robot actions."
+        description="Test a policy backend without executing robot actions."
+    )
+    parser.add_argument(
+        "--policy-backend", choices=("openpi", "smolvla"), default="openpi"
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
@@ -36,6 +39,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
     parser.add_argument("--image-key", default="cam_left_wrist")
+    parser.add_argument(
+        "--model-path",
+        help="Local checkpoint path or Hugging Face repo ID for SmolVLA",
+    )
+    parser.add_argument("--model-revision", help="Optional checkpoint revision")
+    parser.add_argument("--device", help="SmolVLA torch device")
     parser.add_argument("--instruction", default="model smoke test")
     parser.add_argument(
         "--state-mode",
@@ -71,7 +80,9 @@ def synthetic_state(state_mode: str) -> np.ndarray:
     if state_mode == "eef7":
         return np.zeros(7, dtype=np.float32)
     # XYZ + identity rotation-6D + gripper.
-    return np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+    return np.array(
+        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=np.float32
+    )
 
 
 def run(args: argparse.Namespace) -> None:
@@ -80,15 +91,36 @@ def run(args: argparse.Namespace) -> None:
     if args.expected_action_dim < 0:
         raise ValueError("expected-action-dim cannot be negative")
 
-    policy = OpenPIClient(
-        args.host,
-        args.port,
+    policy = create_policy(
+        args.policy_backend,
+        host=args.host,
+        port=args.port,
         connect_timeout=args.server_timeout,
         image_key=args.image_key,
+        model_path=args.model_path,
+        model_revision=args.model_revision,
+        device=args.device,
     )
-    tactile = (
-        np.zeros((2, 35, 20), dtype=np.float32) if args.tactile else None
-    )
+    state_dim = 10 if args.state_mode == "eef6d" else 7
+    if policy.spec.state_dim is not None and policy.spec.state_dim != state_dim:
+        raise ValueError(
+            f"State mode {args.state_mode} supplies {state_dim}D state, "
+            f"but {args.policy_backend} declares {policy.spec.state_dim}D"
+        )
+    if (
+        args.expected_action_dim
+        and policy.spec.action_dim is not None
+        and policy.spec.action_dim != args.expected_action_dim
+    ):
+        raise ValueError(
+            f"Expected {args.expected_action_dim}D actions, but "
+            f"{args.policy_backend} declares {policy.spec.action_dim}D"
+        )
+    if args.tactile and not policy.spec.supports_tactile:
+        raise ValueError(
+            f"Policy backend {args.policy_backend} does not support --tactile"
+        )
+    tactile = np.zeros((2, 35, 20), dtype=np.float32) if args.tactile else None
 
     with ExitStack() as resources:
         robot = None
@@ -126,12 +158,16 @@ def run(args: argparse.Namespace) -> None:
                 tactile=tactile,
             )
             elapsed_ms = (time.perf_counter() - started) * 1000.0
-            if args.expected_action_dim and actions.shape[1] != args.expected_action_dim:
+            if (
+                args.expected_action_dim
+                and actions.shape[1] != args.expected_action_dim
+            ):
                 raise ValueError(
                     f"Expected action width {args.expected_action_dim}, got {actions.shape}"
                 )
             print(
                 f"test={index + 1}/{args.frames} "
+                f"backend={args.policy_backend} "
                 f"image={image.shape} state={state.shape} "
                 f"tactile={None if tactile is None else tactile.shape} "
                 f"actions={actions.shape} latency_ms={elapsed_ms:.1f} "

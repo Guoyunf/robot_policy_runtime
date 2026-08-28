@@ -5,7 +5,7 @@
 - Piper CAN 状态读取与安全限幅动作下发；
 - 一台 RealSense 彩色相机采集；
 - 可选 Xense 左右触觉采集；
-- OpenPI websocket 推理；
+- 可插拔的 OpenPI websocket / SmolVLA 推理；
 - 7维和10维 EEF-6D 状态/动作协议；
 - HDF5 到 LeRobot v2.1 转换；
 - 模型接口 smoke test，不执行机械臂动作。
@@ -20,6 +20,7 @@ robot_policy_runtime/
 ├── LICENSE
 ├── requirements.txt
 ├── requirements-inference.txt
+├── requirements-smolvla.txt
 ├── requirements-tactile.txt
 ├── requirements-lerobot.txt
 ├── scripts/
@@ -66,6 +67,15 @@ uv pip install --python .venv/bin/python -r requirements-lerobot.txt
 uv pip install --python .venv/bin/python \
   -e /path/to/openpi/packages/openpi-client
 ```
+
+SmolVLA 是可选的重依赖，只应安装在实际推理环境中：
+
+```bash
+uv pip install --python .venv/bin/python -r requirements-smolvla.txt
+```
+
+该文件使用与本仓库 LeRobot 转换器相同的固定 revision，避免训练、转换和推理 API
+漂移。不要把未知版本的 LeRobot 与已有机器人运行环境混装。
 
 ## 硬件检查
 
@@ -130,7 +140,7 @@ action                              # 下一帧 qpos
 ## 模型接口测试
 
 `test_model.py` 默认使用合成图像和合法的零运动状态，不需要相机或机械臂，适合先确认
-OpenPI 服务、图像尺寸、状态维度和动作输出：
+policy backend、图像尺寸、状态维度和动作输出。默认 backend 仍为 OpenPI：
 
 ```bash
 python scripts/test_model.py \
@@ -139,6 +149,21 @@ python scripts/test_model.py \
   --state-mode eef6d \
   --expected-action-dim 10
 ```
+
+SmolVLA checkpoint 的无硬件 smoke test：
+
+```bash
+python scripts/test_model.py \
+  --policy-backend smolvla \
+  --model-path /path/to/checkpoint \
+  --device cuda \
+  --state-mode joint7 \
+  --expected-action-dim 7
+```
+
+SmolVLA 的 state/action 语义由训练数据决定，不能从模型名称推断。`state-mode`、action
+维度和后续执行时的 `--action-mode` 必须与 checkpoint 的训练 representation 一致；
+checkpoint 自带的 normalization/preprocessor/postprocessor 会在 adapter 内使用。
 
 测试触觉字段传输：
 
@@ -218,6 +243,22 @@ python scripts/run_policy.py \
   --action-mode eef6d_abs \
   --max-steps 1 --action-chunk-steps 1
 ```
+
+默认 `--policy-backend openpi`，所以已有命令无需修改。SmolVLA 使用同一个 action-chunk
+执行边界：
+
+```bash
+python scripts/run_policy.py \
+  --policy-backend smolvla \
+  --model-path /path/to/checkpoint \
+  --device cuda \
+  --action-mode joint_abs \
+  --max-steps 1 --action-chunk-steps 1
+```
+
+当前 runtime 只有一台 RGB 相机，SmolVLA checkpoint 必须具有可唯一映射的单相机输入。
+标准 SmolVLA adapter 不接受独立 Xense tactile feature；与 checkpoint 不兼容时会在机器人
+资源初始化或动作执行前失败，而不是静默复制相机、丢弃触觉或猜测 representation。
 
 确认 dry-run 输出正确后，才显式开启真实执行：
 
